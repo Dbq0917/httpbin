@@ -35,7 +35,7 @@ from .helpers import (
     get_headers,
     status_code,
     get_dict,
-    get_request_range,
+    get_request_ranges,
     check_basic_auth,
     check_digest_auth,
     secure_cookie,
@@ -1804,13 +1804,13 @@ def range_request(numbytes):
     pause_per_byte = duration / numbytes
 
     request_headers = get_headers()
-    first_byte_pos, last_byte_pos = get_request_range(request_headers, numbytes)
-    range_length = (last_byte_pos + 1) - first_byte_pos
+    requested_ranges = get_request_ranges(request_headers, numbytes)
 
-    if (
+    if any(
         first_byte_pos > last_byte_pos
         or first_byte_pos not in range(0, numbytes)
         or last_byte_pos not in range(0, numbytes)
+        for first_byte_pos, last_byte_pos in requested_ranges
     ):
         response = Response(
             headers={
@@ -1823,7 +1823,7 @@ def range_request(numbytes):
         response.status_code = 416
         return response
 
-    def generate_bytes():
+    def generate_bytes(first_byte_pos, last_byte_pos):
         chunks = bytearray()
 
         for i in range(first_byte_pos, last_byte_pos + 1):
@@ -1840,21 +1840,68 @@ def range_request(numbytes):
             time.sleep(pause_per_byte * len(chunks))
             yield (bytes(chunks))
 
-    content_range = "bytes %d-%d/%d" % (first_byte_pos, last_byte_pos, numbytes)
+    if len(requested_ranges) == 1:
+        first_byte_pos, last_byte_pos = requested_ranges[0]
+        range_length = (last_byte_pos + 1) - first_byte_pos
+        content_range = "bytes %d-%d/%d" % (
+            first_byte_pos, last_byte_pos, numbytes
+        )
+        response_headers = {
+            "Content-Type": "application/octet-stream",
+            "ETag": "range%d" % numbytes,
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(range_length),
+            "Content-Range": content_range,
+        }
+
+        response = Response(
+            generate_bytes(first_byte_pos, last_byte_pos),
+            headers=response_headers,
+        )
+
+        if (first_byte_pos == 0) and (last_byte_pos == (numbytes - 1)):
+            response.status_code = 200
+        else:
+            response.status_code = 206
+
+        return response
+
+    boundary = uuid.uuid4().hex
+
+    def multipart_part_header(first_byte_pos, last_byte_pos):
+        return (
+            "--%s\r\n"
+            "Content-Type: application/octet-stream\r\n"
+            "Content-Range: bytes %d-%d/%d\r\n"
+            "\r\n"
+        ) % (boundary, first_byte_pos, last_byte_pos, numbytes)
+
+    def generate_multipart():
+        for first_byte_pos, last_byte_pos in requested_ranges:
+            yield multipart_part_header(
+                first_byte_pos, last_byte_pos
+            ).encode("ascii")
+            yield from generate_bytes(first_byte_pos, last_byte_pos)
+            yield b"\r\n"
+
+        yield ("--%s--\r\n" % boundary).encode("ascii")
+
+    content_length = sum(
+        len(multipart_part_header(first_byte_pos, last_byte_pos))
+        + (last_byte_pos + 1) - first_byte_pos
+        + 2
+        for first_byte_pos, last_byte_pos in requested_ranges
+    ) + len(("--%s--\r\n" % boundary))
+
     response_headers = {
-        "Content-Type": "application/octet-stream",
+        "Content-Type": "multipart/byteranges; boundary=%s" % boundary,
         "ETag": "range%d" % numbytes,
         "Accept-Ranges": "bytes",
-        "Content-Length": str(range_length),
-        "Content-Range": content_range,
+        "Content-Length": str(content_length),
     }
 
-    response = Response(generate_bytes(), headers=response_headers)
-
-    if (first_byte_pos == 0) and (last_byte_pos == (numbytes - 1)):
-        response.status_code = 200
-    else:
-        response.status_code = 206
+    response = Response(generate_multipart(), headers=response_headers)
+    response.status_code = 206
 
     return response
 

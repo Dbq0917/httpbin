@@ -1554,6 +1554,41 @@ class HttpbinTestCase(unittest.TestCase):
         self.assertEqual(response.headers.get('Content-Length'), '15')
         self.assertEqual(self.get_data(response), 'klmnopqrstuvwxy'.encode('utf8'))
 
+    def test_request_range_multiple_ranges(self):
+        response = self.app.get(
+            '/range/100000',
+            headers={ 'Range': 'bytes=0-9,20-29' }
+        )
+
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.headers.get('ETag'), 'range100000')
+        self.assertEqual(response.headers.get('Accept-ranges'), 'bytes')
+        self.assertIsNone(response.headers.get('Content-range'))
+
+        content_type = response.headers.get('Content-Type')
+        prefix = 'multipart/byteranges; boundary='
+        self.assertTrue(content_type.startswith(prefix))
+        boundary = content_type[len(prefix):]
+
+        expected_body = (
+            '--{0}\r\n'
+            'Content-Type: application/octet-stream\r\n'
+            'Content-Range: bytes 0-9/100000\r\n'
+            '\r\n'
+            'abcdefghij\r\n'
+            '--{0}\r\n'
+            'Content-Type: application/octet-stream\r\n'
+            'Content-Range: bytes 20-29/100000\r\n'
+            '\r\n'
+            'uvwxyzabcd\r\n'
+            '--{0}--\r\n'
+        ).format(boundary).encode('utf8')
+
+        self.assertEqual(self.get_data(response), expected_body)
+        self.assertEqual(
+            response.headers.get('Content-Length'), str(len(expected_body))
+        )
+
     def test_request_range_first_15_bytes(self):
         response = self.app.get(
             '/range/1000',

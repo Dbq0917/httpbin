@@ -860,60 +860,81 @@ def secure_cookie():
     return (protocol or request.environ['wsgi.url_scheme']) == 'https'
 
 def __parse_request_range(range_header_text):
-    """ Return a tuple describing the byte range requested in a GET request
-    If the range is open ended on the left or right side, then a value of None
-    will be set.
+    """Return the byte ranges requested in a GET request.
+
+    Each range is a ``(first_byte_pos, last_byte_pos)`` tuple. If a range is
+    open ended on the left or right side, then a value of None will be set.
+    Return None if the header is not a valid byte range set.
+
     RFC7233: http://svn.tools.ietf.org/svn/wg/httpbis/specs/rfc7233.html#header.range
     Examples:
       Range : bytes=1024-
       Range : bytes=10-20
       Range : bytes=-999
+      Range : bytes=0-9,20-29
     """
 
-    left = None
-    right = None
-
     if not range_header_text:
-        return left, right
+        return None
 
     range_header_text = range_header_text.strip()
-    if not range_header_text.startswith('bytes'):
-        return left, right
+    match = re.fullmatch(r'bytes\s*=\s*(.*)', range_header_text,
+                         re.IGNORECASE)
+    if match is None:
+        return None
 
-    components = range_header_text.split("=")
-    if len(components) != 2:
-        return left, right
+    ranges = []
+    for component in match.group(1).split(','):
+        component = component.strip()
+        if component.count('-') != 1:
+            return None
 
-    components = components[1].split("-")
+        left, right = (part.strip() for part in component.split('-', 1))
+        if not left and not right:
+            return None
+        if (left and re.fullmatch(r'[0-9]+', left) is None) or (
+                right and re.fullmatch(r'[0-9]+', right) is None):
+            return None
 
-    try:
-        right = int(components[1])
-    except (ValueError, IndexError):
-        pass
+        ranges.append((
+            int(left) if left else None,
+            int(right) if right else None,
+        ))
 
-    try:
-        left = int(components[0])
-    except (ValueError, IndexError):
-        pass
+    return ranges or None
 
-    return left, right
+
+def get_request_ranges(request_headers, upper_bound):
+    range_header_text = (
+        request_headers['range'] if 'range' in request_headers else None
+    )
+    parsed_ranges = __parse_request_range(range_header_text)
+
+    if parsed_ranges is None:
+        # Request full range
+        return [(0, upper_bound - 1)]
+
+    ranges = []
+    for first_byte_pos, last_byte_pos in parsed_ranges:
+        if first_byte_pos is None:
+            # Request the last X bytes
+            first_byte_pos = max(0, upper_bound - last_byte_pos)
+            last_byte_pos = upper_bound - 1
+        elif last_byte_pos is None:
+            # Request through the end of the representation
+            last_byte_pos = upper_bound - 1
+
+        ranges.append((first_byte_pos, last_byte_pos))
+
+    return ranges
+
 
 def get_request_range(request_headers, upper_bound):
-    first_byte_pos, last_byte_pos = __parse_request_range(request_headers['range'])
+    """Return the first requested byte range.
 
-    if first_byte_pos is None and last_byte_pos is None:
-        # Request full range
-        first_byte_pos = 0
-        last_byte_pos = upper_bound - 1
-    elif first_byte_pos is None:
-        # Request the last X bytes
-        first_byte_pos = max(0, upper_bound - last_byte_pos)
-        last_byte_pos = upper_bound - 1
-    elif last_byte_pos is None:
-        # Request the last X bytes
-        last_byte_pos = upper_bound - 1
-
-    return first_byte_pos, last_byte_pos
+    Kept for callers that only support a single range.
+    """
+    return get_request_ranges(request_headers, upper_bound)[0]
 
 def parse_multi_value_header(header_str):
     """Break apart an HTTP header string that is potentially a quoted, comma separated list as used in entity headers in RFC2616."""
