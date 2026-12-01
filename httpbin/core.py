@@ -9,6 +9,7 @@ This module provides the core HttpBin experience.
 
 import base64
 import json
+import math
 import os
 import random
 import time
@@ -912,17 +913,27 @@ def view_status_code(codes, rest=None):
     choices = []
     for choice in codes.split(","):
         if ":" not in choice:
-            code = choice
-            weight = 1
+            code_text, weight_text = choice, "1"
         else:
-            code, weight = choice.split(":")
+            code_text, weight_text = choice.split(":", 1)
 
         try:
-            choices.append((int(code), float(weight)))
+            code = int(code_text)
+            weight = float(weight_text)
         except ValueError:
             return Response("Invalid status code", status=400)
 
-    code = weighted_choice(choices)
+        if not math.isfinite(weight) or weight < 0:
+            return Response("Invalid status code", status=400)
+
+        choices.append((code, weight))
+
+    if not any(weight > 0 for _, weight in choices):
+        return Response("Invalid status code", status=400)
+
+    seed_text = request.args.get("seed")
+    rng = random.Random(int(seed_text) if seed_text else None)
+    code = weighted_choice(choices, rng)
 
     return status_with_optional_body(code)
 

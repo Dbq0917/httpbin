@@ -15,6 +15,7 @@ from io import BytesIO
 
 import httpbin
 from httpbin.helpers import parse_multi_value_header
+from httpbin.utils import weighted_choice
 
 
 # Set HTTPBIN_TEST_TARGET_URL to run the tests against any running httpbin,
@@ -1279,6 +1280,77 @@ class HttpbinTestCase(unittest.TestCase):
     def test_status_endpoint_invalid_codes(self):
         response = self.app.get(path='/status/200,402,foo')
         self.assertEqual(response.status_code, 400)
+
+    def test_status_weighted_seed_runs_are_reproducible(self):
+        # A seed seeds only that request's own Random instance, so the same
+        # seeded workload comes out identical on every run and in every
+        # process; it never re-seeds the process-wide random generator.
+        weighted_path = '/status/500:7,503:3'
+
+        def run(seeds):
+            return [
+                self.app.get('%s?seed=%d' % (weighted_path, seed)).status_code
+                for seed in seeds
+            ]
+
+        seeds = range(128)
+        first_run = run(seeds)
+        second_run = run(seeds)
+        self.assertEqual(first_run, second_run)
+        self.assertTrue(set(first_run) <= {500, 503})
+
+        fixed_seed_path = '%s?seed=0' % weighted_path
+        expected = self.app.get(fixed_seed_path).status_code
+        for _ in range(10):
+            self.assertEqual(
+                self.app.get(fixed_seed_path).status_code, expected)
+        self.assertIn(expected, (500, 503))
+
+    def test_status_zero_weight_code_never_appears(self):
+        # A zero-weight code is parsed but excluded from the draw pool, no
+        # matter where it sits in the comma list or which seed is used.
+        cases = (
+            ('/status/503:0,500:1', {500}),
+            ('/status/500:1,503:0', {500}),
+            ('/status/500:1,502:0,503:1', {500, 503}),
+            ('/status/500:0,502:0,503:1', {503}),
+        )
+        for path, allowed in cases:
+            for seed in range(64):
+                response = self.app.get('%s?seed=%d' % (path, seed))
+                self.assertIn(
+                    response.status_code, allowed,
+                    (path, seed, response.status_code))
+
+        class ZeroDrawRng(object):
+            def uniform(self, left, right):
+                return 0.0
+
+        # The boundary draw the old cumulative search could reach for a
+        # leading zero-weight entry must still resolve to a live weight.
+        self.assertEqual(
+            weighted_choice([(503, 0), (500, 1)], ZeroDrawRng()), 500)
+        with self.assertRaises(ValueError):
+            weighted_choice([(500, 0), (503, 0)])
+
+    def test_status_weighted_rejects_invalid_weights(self):
+        for path in (
+            '/status/500:-1,503:1',
+            '/status/500:1,503:-2',
+            '/status/500:-0.5,503:1',
+            '/status/500:abc,503:1',
+            '/status/500:1,503:xyz',
+            '/status/500:',
+            '/status/500:1.2.3',
+            '/status/500:nan,503:1',
+            '/status/500:inf,503:1',
+            '/status/500:0,502:0,503:0,504:0',
+            '/status/500:0',
+        ):
+            response = self.app.get(path)
+            self.assertEqual(
+                response.status_code, 400, path)
+            self.assertEqual(response.data, b'Invalid status code', path)
 
     @local_only("compares the served Swagger UI with this checkout's copy")
     def test_swagger_ui_is_the_vendored_copy(self):
