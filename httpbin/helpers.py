@@ -915,16 +915,40 @@ def get_request_range(request_headers, upper_bound):
 
     return first_byte_pos, last_byte_pos
 
-def parse_multi_value_header(header_str):
-    """Break apart an HTTP header string that is potentially a quoted, comma separated list as used in entity headers in RFC2616."""
+def _parse_multi_value_header(header_str):
+    """Break apart a quoted, comma separated entity-tag list.
+
+    Commas inside quoted tags are part of the tag, not separators. Each
+    parsed tag is returned with a flag indicating whether it was weak.
+    """
     parsed_parts = []
     if header_str:
-        parts = header_str.split(',')
+        parts = []
+        start = 0
+        quoted = False
+        for index, char in enumerate(header_str):
+            if char == '"':
+                quoted = not quoted
+            elif char == ',' and not quoted:
+                parts.append(header_str[start:index])
+                start = index + 1
+        parts.append(header_str[start:])
+
         for part in parts:
             match = re.search(r'\s*(W/)?\"?([^"]*)\"?\s*', part)
             if match is not None:
-                parsed_parts.append(match.group(2))
+                parsed_parts.append((match.group(2), match.group(1) is not None))
     return parsed_parts
+
+
+def parse_multi_value_header(header_str):
+    """Break apart an HTTP header string that is potentially a quoted, comma separated list as used in entity headers in RFC2616."""
+    return [value for value, _weak in _parse_multi_value_header(header_str)]
+
+
+def parse_etag_header(header_str):
+    """Parse a conditional header into (opaque tag, weak) pairs."""
+    return _parse_multi_value_header(header_str)
 
 
 def next_stale_after_value(stale_after):

@@ -1632,6 +1632,14 @@ class HttpbinTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 304)
         self.assertEqual(response.headers.get('ETag'), 'abc')
 
+    def test_etag_if_none_match_matches_etag_with_comma(self):
+        response = self.app.get(
+            '/etag/abc,def',
+            headers={ 'If-None-Match': '"123", "abc,def"' }
+        )
+        self.assertEqual(response.status_code, 304)
+        self.assertEqual(response.headers.get('ETag'), 'abc,def')
+
     def test_etag_if_none_match_matches_star(self):
         response = self.app.get(
             '/etag/abc',
@@ -1679,6 +1687,14 @@ class HttpbinTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get('ETag'), 'abc')
+
+    def test_etag_if_match_w_prefix_does_not_match(self):
+        response = self.app.get(
+            '/etag/abc',
+            headers={ 'If-Match': 'W/"abc"' }
+        )
+        self.assertEqual(response.status_code, 412)
+        self.assertNotIn('ETag', response.headers)
 
     def test_etag_if_match_has_no_match(self):
         response = self.app.get(

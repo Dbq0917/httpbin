@@ -43,6 +43,7 @@ from .helpers import (
     ROBOT_TXT,
     ANGRY_ASCII,
     parse_multi_value_header,
+    parse_etag_header,
     next_stale_after_value,
     digest_challenge_response,
     parse_authorization_header,
@@ -1636,7 +1637,7 @@ def etag(etag):
 
     """
     if_none_match = parse_multi_value_header(request.headers.get("If-None-Match"))
-    if_match = parse_multi_value_header(request.headers.get("If-Match"))
+    if_match = parse_etag_header(request.headers.get("If-Match"))
 
     if if_none_match:
         if etag in if_none_match or "*" in if_none_match:
@@ -1644,7 +1645,8 @@ def etag(etag):
             response.headers["ETag"] = etag
             return response
     elif if_match:
-        if etag not in if_match and "*" not in if_match:
+        strong_if_match = [value for value, weak in if_match if not weak]
+        if etag not in strong_if_match and "*" not in strong_if_match:
             return status_code(412)
 
     # Special cases don't apply, return normal response
